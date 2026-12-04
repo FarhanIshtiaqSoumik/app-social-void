@@ -57,9 +57,17 @@ jobs:
         shell: bash
         working-directory: .
         run: |
-          cat gradle-*.log 2>/dev/null | grep -E "^e: |error:|FAILED|What went wrong|Could not|Unresolved|expected|> " | grep -v "^> Task" | head -n 80 > errors.txt || true
-          msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g' errors.txt)
-          echo "::error title=Gradle errors::${msg}"
+          # Emit compiler errors as annotations (10 annotations x 12 lines) so they are readable from the Actions UI.
+          cat gradle-*.log 2>/dev/null \
+            | grep -E "^e: |error:|FAILED|What went wrong|Could not|Unresolved" \
+            | sed -E 's#file:///home/runner/work/[^/]+/[^/]+/android/app/src/(main|test)/java/com/socialvoid/app/##' \
+            | awk '!seen[$0]++' | head -n 120 > errors.txt || true
+          split -l 12 -d errors.txt chunk_ || true
+          for f in chunk_*; do
+            [ -s "$f" ] || continue
+            msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g' "$f")
+            echo "::error title=Gradle errors ${f#chunk_}::${msg}"
+          done
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4

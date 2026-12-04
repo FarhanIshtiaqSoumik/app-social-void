@@ -3,11 +3,11 @@
     <style name="Theme.SocialVoid" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowBackground">#F5F5F5</item>
     </style>
     <style name="Theme.SocialVoid.Splash" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">#E53935</item>
-        
+        <item name="windowSplashScreenBackground">#FFFFFF</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash</item>
         <item name="postSplashScreenTheme">@style/Theme.SocialVoid</item>
     </style>
 </resources>

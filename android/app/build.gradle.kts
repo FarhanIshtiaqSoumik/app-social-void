@@ -45,6 +45,12 @@ android {
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", quoted(cfg("SV_GOOGLE_WEB_CLIENT_ID")))
         buildConfigField("String", "PUBLIC_WEB_BASE", quoted(cfg("SV_PUBLIC_WEB_BASE", apiBaseUrl)))
 
+        // Hosts for the share-link and email-action intent filters.
+        val publicWeb = cfg("SV_PUBLIC_WEB_BASE", apiBaseUrl)
+        val firebaseProject = cfg("SV_FIREBASE_PROJECT_ID")
+        manifestPlaceholders["publicWebHost"] = publicWeb.substringAfter("://").substringBefore("/").ifBlank { "socialvoid.invalid" }
+        manifestPlaceholders["firebaseAuthHost"] = if (firebaseProject.isBlank()) "auth.socialvoid.invalid" else "$firebaseProject.firebaseapp.com"
+
         // Firebase is configured from build values instead of google-services.json so that the
         // app can be built in CI from simple repository secrets. These resource names are the
         // exact names Firebase's automatic initialisation reads.
