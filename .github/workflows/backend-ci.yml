@@ -1,0 +1,40 @@
+name: Backend CI
+
+on:
+  push:
+    paths: ['backend/**', '.github/workflows/backend-ci.yml']
+  pull_request:
+    paths: ['backend/**', '.github/workflows/backend-ci.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, test, validate migrations, bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit and integration tests (PostgreSQL via PGlite)
+        run: npm test
+      - name: Validate migrations (apply → rollback → re-apply)
+        run: npm run migrate:check
+      - name: Bundle every environment (dry run, no deploy)
+        run: |
+          for env in dev staging production; do
+            npx wrangler deploy --dry-run --env "$env" --outdir "/tmp/bundle-$env"
+          done

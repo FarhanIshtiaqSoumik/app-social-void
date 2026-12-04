@@ -1,0 +1,69 @@
+# Social Void API — Cloudflare Worker configuration.
+# Three fully separate environments: dev, staging, production (PRD §21.1).
+# Each one has its own Worker, R2 bucket, Durable Object namespace, database and secrets.
+#
+# Plain variables below are defaults; the GitHub deploy workflow overrides them per environment
+# with `--var` from GitHub "Environment variables". Secrets are never stored in this file — they
+# are uploaded by the workflow with `wrangler secret bulk` (DATABASE_URL, MEDIA_SIGNING_SECRET,
+# FCM_SERVICE_ACCOUNT_JSON).
+
+name = "social-void-api-dev"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+
+[vars]
+ENVIRONMENT = "dev"
+FIREBASE_PROJECT_ID = ""
+ADMIN_EMAILS = ""
+PUBLIC_BASE_URL = ""
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "social-void-media-dev"
+
+[[durable_objects.bindings]]
+name = "USER_HUB"
+class_name = "UserHub"
+
+# SQLite-backed Durable Objects are available on the Workers Free plan.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UserHub"]
+
+# One small maintenance run per day. It is NOT a keep-alive: the free database sleeps the rest of the time.
+[triggers]
+crons = ["17 3 * * *"]
+
+[observability]
+enabled = true
+head_sampling_rate = 0.2
+
+# ------------------------------------------------------------------------------------------------
+[env.dev]
+name = "social-void-api-dev"
+workers_dev = true
+vars = { ENVIRONMENT = "dev", FIREBASE_PROJECT_ID = "", ADMIN_EMAILS = "", PUBLIC_BASE_URL = "" }
+r2_buckets = [{ binding = "MEDIA_BUCKET", bucket_name = "social-void-media-dev" }]
+durable_objects.bindings = [{ name = "USER_HUB", class_name = "UserHub" }]
+triggers = { crons = ["17 3 * * *"] }
+
+# ------------------------------------------------------------------------------------------------
+[env.staging]
+name = "social-void-api-staging"
+workers_dev = true
+vars = { ENVIRONMENT = "staging", FIREBASE_PROJECT_ID = "", ADMIN_EMAILS = "", PUBLIC_BASE_URL = "" }
+r2_buckets = [{ binding = "MEDIA_BUCKET", bucket_name = "social-void-media-staging" }]
+durable_objects.bindings = [{ name = "USER_HUB", class_name = "UserHub" }]
+triggers = { crons = ["17 3 * * *"] }
+
+# ------------------------------------------------------------------------------------------------
+[env.production]
+name = "social-void-api"
+workers_dev = true
+vars = { ENVIRONMENT = "production", FIREBASE_PROJECT_ID = "", ADMIN_EMAILS = "", PUBLIC_BASE_URL = "" }
+r2_buckets = [{ binding = "MEDIA_BUCKET", bucket_name = "social-void-media-production" }]
+durable_objects.bindings = [{ name = "USER_HUB", class_name = "UserHub" }]
+triggers = { crons = ["17 3 * * *"] }

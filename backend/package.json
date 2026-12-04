@@ -1,0 +1,29 @@
+{
+  "name": "social-void-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Social Void API — Cloudflare Workers + PostgreSQL + R2 + Durable Objects",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "migrate": "node scripts/migrate.mjs",
+    "migrate:check": "node scripts/check-migrations.mjs"
+  },
+  "dependencies": {
+    "hono": "^4.6.14",
+    "jose": "^5.9.6",
+    "postgres": "^3.4.5",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261202.1",
+    "@electric-sql/pglite": "^0.6.1",
+    "@types/node": "^22.20.7",
+    "typescript": "^5.7.2",
+    "vitest": "^3.2.7",
+    "wrangler": "^4.171.0"
+  }
+}

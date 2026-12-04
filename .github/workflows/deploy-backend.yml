@@ -1,0 +1,167 @@
+name: Deploy backend
+
+# dev        → automatically on every push to main that changes backend/
+# staging    → manually (Actions tab → Deploy backend → Run workflow)
+# production → manually, or automatically by the Release workflow when you push a v* tag
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**', '.github/workflows/deploy-backend.yml']
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Which environment to deploy
+        type: choice
+        options: [dev, staging, production]
+        default: dev
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+    outputs:
+      api_url:
+        description: Public URL of the deployed API
+        value: ${{ jobs.deploy.outputs.api_url }}
+
+concurrency:
+  group: deploy-backend-${{ inputs.environment || 'dev' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment || 'dev' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # GitHub Environment = a separate set of secrets/variables per environment (dev, staging, production).
+    environment: ${{ inputs.environment || 'dev' }}
+    outputs:
+      api_url: ${{ steps.url.outputs.api_url }}
+    env:
+      TARGET: ${{ inputs.environment || 'dev' }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      MEDIA_SIGNING_SECRET: ${{ secrets.MEDIA_SIGNING_SECRET }}
+      FCM_SERVICE_ACCOUNT_JSON: ${{ secrets.FCM_SERVICE_ACCOUNT_JSON }}
+      FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+      ADMIN_EMAILS: ${{ vars.ADMIN_EMAILS }}
+      PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check configuration
+        id: config
+        working-directory: .
+        run: |
+          missing=()
+          [ -n "$CLOUDFLARE_API_TOKEN" ]  || missing+=("secret CLOUDFLARE_API_TOKEN")
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing+=("secret CLOUDFLARE_ACCOUNT_ID")
+          [ -n "$DATABASE_URL" ]          || missing+=("secret DATABASE_URL")
+          [ -n "$FIREBASE_PROJECT_ID" ]   || missing+=("variable FIREBASE_PROJECT_ID")
+          if [ ${#missing[@]} -gt 0 ]; then
+            msg="Environment '$TARGET' is not set up yet. Missing: ${missing[*]}. See documentation/DEPLOYMENT_GUIDE.md."
+            if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+              echo "::warning title=Backend deploy skipped::$msg"
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error title=Backend not configured::$msg"
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.config.outputs.ready == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.config.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install
+        if: steps.config.outputs.ready == 'true'
+        run: npm ci
+      - name: Typecheck and test
+        if: steps.config.outputs.ready == 'true'
+        run: npm run typecheck && npm test
+
+      - name: Create the R2 media bucket if it does not exist
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          bucket="social-void-media-$TARGET"
+          if npx wrangler r2 bucket list 2>/dev/null | grep -q "name:\s*$bucket\b"; then
+            echo "Bucket $bucket exists"
+          else
+            npx wrangler r2 bucket create "$bucket" || echo "::warning::Could not create $bucket (it may already exist)."
+          fi
+
+      - name: Apply database migrations
+        if: steps.config.outputs.ready == 'true'
+        env:
+          REQUIRE_DATABASE: '1'
+        run: node scripts/migrate.mjs
+
+      - name: Deploy Worker
+        id: deploy
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          args=(--env "$TARGET" --var "FIREBASE_PROJECT_ID:$FIREBASE_PROJECT_ID")
+          [ -n "$ADMIN_EMAILS" ]    && args+=(--var "ADMIN_EMAILS:$ADMIN_EMAILS")
+          [ -n "$PUBLIC_BASE_URL" ] && args+=(--var "PUBLIC_BASE_URL:$PUBLIC_BASE_URL")
+          npx wrangler deploy "${args[@]}" 2>&1 | tee /tmp/deploy.log
+          url=$(grep -oE 'https://[A-Za-z0-9.-]+\.workers\.dev' /tmp/deploy.log | head -1 || true)
+          echo "workers_url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Upload secrets to Cloudflare
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          secrets='{}'
+          add() { secrets=$(jq --arg k "$1" --arg v "$2" '. + {($k): $v}' <<< "$secrets"); }
+          add DATABASE_URL "$DATABASE_URL"
+          if [ -n "$MEDIA_SIGNING_SECRET" ]; then
+            add MEDIA_SIGNING_SECRET "$MEDIA_SIGNING_SECRET"
+          elif ! npx wrangler secret list --env "$TARGET" 2>/dev/null | grep -q MEDIA_SIGNING_SECRET; then
+            # First deploy without a configured value: generate a strong random secret once.
+            # It is stored only in Cloudflare and kept on later deploys.
+            add MEDIA_SIGNING_SECRET "$(openssl rand -hex 32)"
+            echo "::notice::Generated a random MEDIA_SIGNING_SECRET for $TARGET (stored only in Cloudflare)."
+          fi
+          [ -n "$FCM_SERVICE_ACCOUNT_JSON" ] && add FCM_SERVICE_ACCOUNT_JSON "$FCM_SERVICE_ACCOUNT_JSON"
+          umask 077
+          echo "$secrets" > /tmp/secrets.json
+          npx wrangler secret bulk /tmp/secrets.json --env "$TARGET"
+          rm -f /tmp/secrets.json
+
+      - name: Health check
+        id: url
+        if: steps.config.outputs.ready == 'true'
+        run: |
+          base="${PUBLIC_BASE_URL:-${{ steps.deploy.outputs.workers_url }}}"
+          base="${base%/}"
+          if [ -z "$base" ]; then
+            echo "::warning::Could not detect the Worker URL. Set the PUBLIC_BASE_URL variable for $TARGET."
+            exit 0
+          fi
+          echo "api_url=$base" >> "$GITHUB_OUTPUT"
+          # The free database sleeps when idle; the first request may take a while to wake it.
+          for i in 1 2 3 4 5 6 7 8; do
+            code=$(curl -s -o /tmp/health.json -w '%{http_code}' --max-time 30 "$base/api/v1/health" || echo 000)
+            echo "Attempt $i: HTTP $code"
+            if [ "$code" = "200" ]; then cat /tmp/health.json; break; fi
+            sleep $((i * 5))
+          done
+          cat /tmp/health.json 2>/dev/null || true
+          {
+            echo "### Backend deployed to \`$TARGET\`"
+            echo ""
+            echo "API base URL: \`$base/api/v1\`"
+            echo ""
+            echo "Health: HTTP $code"
+            echo '```json'; cat /tmp/health.json 2>/dev/null; echo; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" != "200" ]; then
+            echo "::error title=Health check failed::$base/api/v1/health returned $code. Open the step log to see which check failed."
+            exit 1
+          fi

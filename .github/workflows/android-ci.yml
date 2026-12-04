@@ -32,11 +32,13 @@ jobs:
         with:
           gradle-version: "8.11.1"
       - name: Unit tests
-        run: gradle --no-daemon testDebugUnitTest
+        run: gradle --no-daemon testDebugUnitTest 2>&1 | tee ../gradle-test.log; exit ${PIPESTATUS[0]}
+        shell: bash
         env:
           SV_API_BASE_URL: ${{ vars.SV_API_BASE_URL }}
       - name: Build debug APK
-        run: gradle --no-daemon assembleDebug
+        run: gradle --no-daemon assembleDebug 2>&1 | tee ../gradle-build.log; exit ${PIPESTATUS[0]}
+        shell: bash
         env:
           SV_API_BASE_URL: ${{ vars.SV_API_BASE_URL }}
           SV_FIREBASE_API_KEY: ${{ vars.SV_FIREBASE_API_KEY }}
@@ -50,6 +52,14 @@ jobs:
           name: social-void-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
           retention-days: 14
+      - name: Summarise errors
+        if: failure()
+        shell: bash
+        working-directory: .
+        run: |
+          cat gradle-*.log 2>/dev/null | grep -E "^e: |error:|FAILED|What went wrong|Could not|Unresolved|expected|> " | grep -v "^> Task" | head -n 80 > errors.txt || true
+          msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g' errors.txt)
+          echo "::error title=Gradle errors::${msg}"
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
