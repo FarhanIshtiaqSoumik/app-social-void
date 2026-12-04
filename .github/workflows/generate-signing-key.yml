@@ -1,0 +1,75 @@
+name: Generate signing key
+
+# One-time setup for people without a computer: creates the Android release signing key on a
+# GitHub runner and stores it straight into the `production` environment secrets.
+# The key never appears in logs, artifacts or the repository.
+#
+# Needs a repository secret SETUP_TOKEN: a fine-grained personal access token for this repository
+# with "Secrets: Read and write" and "Environments: Read and write" permissions.
+# See documentation/DEPLOYMENT_GUIDE.md, part 5. You can delete the token afterwards.
+on:
+  workflow_dispatch:
+    inputs:
+      replace_existing:
+        description: Replace an existing key (only if you have never published an APK with it!)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      GH_TOKEN: ${{ secrets.SETUP_TOKEN }}
+      EXISTING: ${{ secrets.SV_KEYSTORE_BASE64 }}
+      EXISTING_PASSWORD: ${{ secrets.SV_KEYSTORE_PASSWORD }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Check token
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error title=SETUP_TOKEN missing::Add a repository secret named SETUP_TOKEN first (DEPLOYMENT_GUIDE.md, part 5)."
+            exit 1
+          fi
+
+      - name: Show the existing key instead of replacing it
+        if: env.EXISTING != '' && !inputs.replace_existing
+        run: |
+          umask 077
+          echo "$EXISTING" | base64 -d > "$RUNNER_TEMP/k.p12"
+          {
+            echo "### A signing key already exists"
+            echo "Nothing was changed. Fingerprints (add these to Firebase → Project settings → Your apps → Android):"
+            echo '```'
+            keytool -list -v -keystore "$RUNNER_TEMP/k.p12" -storetype PKCS12 -storepass "$EXISTING_PASSWORD" | grep -E "SHA1:|SHA256:"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm -f "$RUNNER_TEMP/k.p12"
+
+      - name: Generate key and store it as secrets
+        if: env.EXISTING == '' || inputs.replace_existing
+        run: |
+          set -euo pipefail
+          umask 077
+          pass=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 32)
+          echo "::add-mask::$pass"
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$RUNNER_TEMP/k.p12" \
+            -alias socialvoid -keyalg RSA -keysize 4096 -validity 10000 \
+            -storepass "$pass" -keypass "$pass" -dname "CN=Social Void, O=Social Void"
+          base64 -w0 "$RUNNER_TEMP/k.p12" | gh secret set SV_KEYSTORE_BASE64 --env production --repo "$REPO"
+          printf '%s' "$pass" | gh secret set SV_KEYSTORE_PASSWORD --env production --repo "$REPO"
+          printf '%s' "$pass" | gh secret set SV_KEY_PASSWORD --env production --repo "$REPO"
+          printf '%s' "socialvoid" | gh secret set SV_KEY_ALIAS --env production --repo "$REPO"
+          {
+            echo "### Signing key created"
+            echo "Stored as secrets SV_KEYSTORE_BASE64, SV_KEYSTORE_PASSWORD, SV_KEY_ALIAS and SV_KEY_PASSWORD in the production environment."
+            echo ""
+            echo "Add these fingerprints to Firebase → Project settings → Your apps → Android app → Add fingerprint (needed for Google sign-in):"
+            echo '```'
+            keytool -list -v -keystore "$RUNNER_TEMP/k.p12" -storetype PKCS12 -storepass "$pass" | grep -E "SHA1:|SHA256:"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm -f "$RUNNER_TEMP/k.p12"

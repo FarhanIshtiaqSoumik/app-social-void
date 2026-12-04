@@ -1,0 +1,55 @@
+name: Usage alerts
+
+# Daily check of the free-tier limits (Cloudflare Workers/Durable Objects/R2, Layerbase database).
+# When anything reaches 70 %, 85 % or 95 % the run FAILS, and GitHub notifies you (email / app).
+# Runs at 03:20 UTC, three minutes after the Worker's own daily maintenance, so the database is
+# already awake — this is not a keep-alive ping.
+on:
+  schedule:
+    - cron: '20 3 * * *'
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [production, staging, dev]
+        default: production
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ inputs.environment || 'production' }}
+    env:
+      TARGET: ${{ inputs.environment || 'production' }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Skip when the environment is not set up
+        id: cfg
+        working-directory: .
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN$DATABASE_URL" ]; then
+            echo "::notice::Environment $TARGET is not configured yet; nothing to check."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.ready == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.cfg.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --omit=dev
+        if: steps.cfg.outputs.ready == 'true'
+      - run: node scripts/usage-check.mjs
+        if: steps.cfg.outputs.ready == 'true'

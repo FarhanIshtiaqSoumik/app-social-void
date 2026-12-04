@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.socialvoid.app.core.common.ErrorCode
+import com.socialvoid.app.core.data.updateProfileWithRemovals
 import com.socialvoid.app.core.common.toAppError
 import com.socialvoid.app.core.media.MediaUploader
 import com.socialvoid.app.core.network.UpdateProfileRequest
