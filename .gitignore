@@ -1,0 +1,24 @@
+# General
+.DS_Store
+*.log
+.idea/
+*.iml
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/local-config.properties
+android/captures/
+*.keystore
+*.jks
+*.p12
+
+# Backend
+backend/node_modules/
+backend/.wrangler/
+backend/dist/
+backend/.dev.vars
+backend/coverage/
+node_modules/
