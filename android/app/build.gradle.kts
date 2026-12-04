@@ -84,7 +84,7 @@ android {
             signingConfig = if (release.storeFile != null) release else null
         }
         debug {
-            applicationIdSuffix = ".debug"
+            // Same application id as release so one Firebase Android app covers both builds.
             versionNameSuffix = "-debug"
         }
     }

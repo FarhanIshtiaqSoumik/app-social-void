@@ -1,0 +1,160 @@
+name: Release
+
+# Creates a new app release:
+#   1. deploys the backend to the `production` environment,
+#   2. builds a signed release APK and AAB pointing at that backend,
+#   3. publishes them on the repository's Releases page.
+#
+# Start it by pushing a tag like v1.0.0 — or from the Actions tab (Release → Run workflow),
+# which creates the tag for you.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version number, e.g. 1.0.0 (a tag v1.0.0 will be created)
+        required: true
+      deploy_backend:
+        description: Deploy the backend to production first
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Work out version
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.v.outputs.name }}
+      code: ${{ steps.v.outputs.code }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - id: v
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then raw="${GITHUB_REF_NAME#v}"; else raw="${{ inputs.version }}"; raw="${raw#v}"; fi
+          if ! [[ "$raw" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error title=Bad version::'$raw' is not a version like 1.2.3"
+            exit 1
+          fi
+          code=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
+          [ "$code" -lt 1 ] && code=1
+          echo "name=$raw" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "tag=v$raw" >> "$GITHUB_OUTPUT"
+          echo "Version $raw (code $code)"
+
+  backend:
+    name: Deploy backend (production)
+    needs: version
+    if: github.event_name == 'push' || inputs.deploy_backend
+    uses: ./.github/workflows/deploy-backend.yml
+    with:
+      environment: production
+    secrets: inherit
+
+  android:
+    name: Build signed APK and AAB
+    needs: [version, backend]
+    # Run even when the backend deploy was skipped on purpose (manual run with deploy_backend off).
+    if: always() && needs.version.result == 'success' && (needs.backend.result == 'success' || needs.backend.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    defaults:
+      run:
+        working-directory: android
+    env:
+      SV_VERSION_NAME: ${{ needs.version.outputs.name }}
+      SV_VERSION_CODE: ${{ needs.version.outputs.code }}
+      SV_API_BASE_URL: ${{ vars.SV_API_BASE_URL || needs.backend.outputs.api_url }}
+      SV_PUBLIC_WEB_BASE: ${{ vars.SV_PUBLIC_WEB_BASE }}
+      SV_GOOGLE_WEB_CLIENT_ID: ${{ vars.SV_GOOGLE_WEB_CLIENT_ID }}
+      SV_FIREBASE_API_KEY: ${{ vars.SV_FIREBASE_API_KEY }}
+      SV_FIREBASE_APP_ID: ${{ vars.SV_FIREBASE_APP_ID }}
+      SV_FIREBASE_SENDER_ID: ${{ vars.SV_FIREBASE_SENDER_ID }}
+      SV_FIREBASE_PROJECT_ID: ${{ vars.SV_FIREBASE_PROJECT_ID || vars.FIREBASE_PROJECT_ID }}
+      SV_FIREBASE_STORAGE_BUCKET: ${{ vars.SV_FIREBASE_STORAGE_BUCKET }}
+      KEYSTORE_BASE64: ${{ secrets.SV_KEYSTORE_BASE64 }}
+      SV_KEYSTORE_PASSWORD: ${{ secrets.SV_KEYSTORE_PASSWORD }}
+      SV_KEY_ALIAS: ${{ secrets.SV_KEY_ALIAS }}
+      SV_KEY_PASSWORD: ${{ secrets.SV_KEY_PASSWORD }}
+    steps:
+      - name: Check configuration
+        shell: bash
+        working-directory: .
+        run: |
+          missing=()
+          [ -n "$SV_API_BASE_URL" ]        || missing+=("variable SV_API_BASE_URL (or a successful backend deploy)")
+          [ -n "$SV_FIREBASE_API_KEY" ]    || missing+=("variable SV_FIREBASE_API_KEY")
+          [ -n "$SV_FIREBASE_APP_ID" ]     || missing+=("variable SV_FIREBASE_APP_ID")
+          [ -n "$SV_FIREBASE_PROJECT_ID" ] || missing+=("variable SV_FIREBASE_PROJECT_ID")
+          [ -n "$KEYSTORE_BASE64" ]        || missing+=("secret SV_KEYSTORE_BASE64")
+          [ -n "$SV_KEYSTORE_PASSWORD" ]   || missing+=("secret SV_KEYSTORE_PASSWORD")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error title=Release not configured::The production environment is missing: ${missing[*]}. See documentation/DEPLOYMENT_GUIDE.md, part 5."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Restore signing key
+        shell: bash
+        run: |
+          umask 077
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "SV_KEYSTORE_PATH=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+      - name: Unit tests
+        run: gradle --no-daemon testReleaseUnitTest
+      - name: Build release APK and AAB
+        run: gradle --no-daemon assembleRelease bundleRelease
+      - name: Verify the APK is signed
+        shell: bash
+        run: |
+          apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          case "$apk" in *unsigned*) echo "::error::The APK is unsigned — check the keystore secrets."; exit 1;; esac
+          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner verify --print-certs "$apk" | grep -E "Signer #1 certificate (DN|SHA-256)"
+      - name: Collect files
+        shell: bash
+        run: |
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/*.apk "../dist/social-void-${SV_VERSION_NAME}.apk"
+          cp app/build/outputs/bundle/release/*.aab "../dist/social-void-${SV_VERSION_NAME}.aab"
+          ( cd ../dist && sha256sum * > SHA256SUMS.txt )
+          rm -f "$RUNNER_TEMP/release.p12"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: social-void-${{ needs.version.outputs.name }}
+          path: dist/*
+      - name: Publish GitHub Release
+        shell: bash
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          notes="Social Void ${SV_VERSION_NAME}
+
+          **Install on Android:** download \`social-void-${SV_VERSION_NAME}.apk\` below on your phone and open it (allow installing from your browser if asked).
+
+          The \`.aab\` file is for uploading to Google Play.
+
+          Backend: ${SV_API_BASE_URL}/api/v1"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Social Void ${SV_VERSION_NAME}" --notes "$notes" --target "${{ github.sha }}"
+          fi
+          echo "### Released [${TAG}](https://github.com/${{ github.repository }}/releases/tag/${TAG})" >> "$GITHUB_STEP_SUMMARY"

@@ -25,3 +25,12 @@
 # Credential Manager / Google ID
 -if class androidx.credentials.CredentialManager
 -keep class androidx.credentials.playservices.** { *; }
+
+# DTOs, navigation routes and cached models are (de)serialized by name; keep them intact.
+-keep class com.socialvoid.app.core.network.** { *; }
+-keep class com.socialvoid.app.navigation.Route** { *; }
+-keep @kotlinx.serialization.Serializable class com.socialvoid.app.** { *; }
+
+# Firebase / Play services ship their own consumer rules; silence optional deps.
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
